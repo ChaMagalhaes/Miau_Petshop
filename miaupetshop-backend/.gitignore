@@ -1,0 +1,24 @@
+HELP.md
+target/
+.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr
+
+### Maven/Gradle build ###
+build/
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+### Segredos e configs pessoais ###
+.env
+.env.*
+!.env.example
+application-local.properties
+application-local.yml
+.claude/settings.local.json
