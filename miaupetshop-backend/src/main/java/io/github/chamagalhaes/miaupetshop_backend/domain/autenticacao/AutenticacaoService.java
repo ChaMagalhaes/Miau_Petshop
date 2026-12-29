@@ -9,7 +9,6 @@ import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.stereotype.Service;
 
-import java.util.Locale;
 import java.util.Objects;
 
 @Service
@@ -27,7 +26,7 @@ public class AutenticacaoService {
     }
 
     public AutenticacaoResponse login(AutenticacaoRequest dados) {
-        var email = dados.email().trim().toLowerCase(Locale.ROOT);
+        var email = dados.email();
         var credenciais = UsernamePasswordAuthenticationToken.unauthenticated(email, dados.senha());
         var autenticacao = authenticationManager.authenticate(credenciais);
         var usuario = (Usuario) Objects.requireNonNull(autenticacao.getPrincipal());
