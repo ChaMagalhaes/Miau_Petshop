@@ -4,7 +4,8 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
-// A política de senha fica só no cadastro, para não trancar contas antigas
+import java.util.Locale;
+
 public record AutenticacaoRequest(
         @Email
         @NotBlank
@@ -14,4 +15,7 @@ public record AutenticacaoRequest(
         @NotBlank
         String senha
 ) {
+    public AutenticacaoRequest {
+        email = email == null ? null : email.strip().toLowerCase(Locale.ROOT);
+    }
 }
