@@ -1,11 +1,13 @@
 package io.github.chamagalhaes.miaupetshop_backend.controller;
 
+import com.auth0.jwt.JWT;
 import com.jayway.jsonpath.JsonPath;
 import io.github.chamagalhaes.miaupetshop_backend.domain.perfil.PerfilPapel;
 import io.github.chamagalhaes.miaupetshop_backend.domain.perfil.PerfilRepository;
 import io.github.chamagalhaes.miaupetshop_backend.domain.usuario.Usuario;
 import io.github.chamagalhaes.miaupetshop_backend.domain.usuario.UsuarioRepository;
 import io.github.chamagalhaes.miaupetshop_backend.infra.seguranca.TokenService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -15,28 +17,32 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
-import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+// Sem @Transactional de propósito: o login roda fora de transação, e uma em volta do
+// teste esconderia um erro ao carregar os perfis (LAZY) do usuário
 @SpringBootTest
 @AutoConfigureMockMvc
-@Transactional
 class LoginTests {
 
     private static final String SENHA = "senha-de-teste-123";
 
-    // Único por teste, para não colidir com dados já existentes no banco
     private final String email = "login-" + UUID.randomUUID() + "@teste.com";
 
     @Autowired
@@ -49,15 +55,25 @@ class LoginTests {
     private PasswordEncoder passwordEncoder;
     @Autowired
     private TokenService tokenService;
+    @Autowired
+    private JdbcTemplate jdbc;
 
-    private Usuario usuario;
+    private UUID idUsuario;
 
     @BeforeEach
     void criarUsuario() {
         var perfil = perfilRepository.findByPapel(PerfilPapel.CLIENTE).orElseThrow();
 
-        usuario = usuarioRepository.saveAndFlush(
-                new Usuario("Cliente Teste", email, passwordEncoder.encode(SENHA), perfil));
+        idUsuario = usuarioRepository.save(
+                new Usuario("Cliente Teste", email, passwordEncoder.encode(SENHA), perfil)).getId();
+    }
+
+    // Os refresh tokens saem junto, pelo ON DELETE CASCADE
+    @AfterEach
+    void apagarUsuario() {
+        if (idUsuario != null) {
+            usuarioRepository.deleteById(idUsuario);
+        }
     }
 
     @Test
@@ -69,7 +85,38 @@ class LoginTests {
                 .andReturn().getResponse().getContentAsString();
 
         String token = JsonPath.read(resposta, "$.token");
-        assertThat(tokenService.verificarToken(token)).isEqualTo(usuario.getId());
+        assertThat(tokenService.verificarToken(token)).isEqualTo(idUsuario);
+    }
+
+    @Test
+    @DisplayName("O JWT vale 10 minutos e o refresh token, 3 dias")
+    void validadeDosTokens() throws Exception {
+        var agora = Instant.now();
+        var resposta = login(email, SENHA)
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        String token = JsonPath.read(resposta, "$.token");
+        var expiracaoDoRefresh = jdbc.queryForObject(
+                "SELECT expira_em FROM refresh_tokens WHERE usuario_id = ?", OffsetDateTime.class, idUsuario);
+
+        assertThat(JWT.decode(token).getExpiresAtAsInstant())
+                .isCloseTo(agora.plus(Duration.ofMinutes(10)), within(30, ChronoUnit.SECONDS));
+        assertThat(expiracaoDoRefresh.toInstant())
+                .isCloseTo(agora.plus(Duration.ofDays(3)), within(30, ChronoUnit.SECONDS));
+    }
+
+    @Test
+    @DisplayName("Login apaga os refresh tokens expirados do usuário e mantém os válidos")
+    void loginLimpaTokensExpirados() throws Exception {
+        login(email, SENHA).andExpect(status().isOk());
+        jdbc.update("UPDATE refresh_tokens SET expira_em = now() - interval '1 minute' WHERE usuario_id = ?", idUsuario);
+
+        login(email, SENHA).andExpect(status().isOk());
+        login(email, SENHA).andExpect(status().isOk());
+
+        assertThat(contarTokens("expira_em <= now()")).isZero();
+        assertThat(contarTokens("expira_em > now()")).isEqualTo(2);
     }
 
     @Test
@@ -103,8 +150,7 @@ class LoginTests {
     @Test
     @DisplayName("Conta desativada não entra, mesmo com a senha certa")
     void contaDesativada() throws Exception {
-        ReflectionTestUtils.setField(usuario, "contaAtiva", false);
-        usuarioRepository.saveAndFlush(usuario);
+        jdbc.update("UPDATE usuarios SET conta_ativa = false WHERE id = ?", idUsuario);
 
         login(email, SENHA).andExpect(status().isUnauthorized());
     }
@@ -120,6 +166,11 @@ class LoginTests {
         login(emailInformado, senha)
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.erros." + campo).isNotEmpty());
+    }
+
+    private int contarTokens(String condicao) {
+        return jdbc.queryForObject(
+                "SELECT count(*) FROM refresh_tokens WHERE usuario_id = ? AND " + condicao, Integer.class, idUsuario);
     }
 
     private ResultActions login(String email, String senha) throws Exception {

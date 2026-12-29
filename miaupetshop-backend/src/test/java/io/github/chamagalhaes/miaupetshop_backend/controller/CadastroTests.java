@@ -34,7 +34,6 @@ class CadastroTests {
     private static final String NOME = "Cliente Teste";
     private static final String SENHA = "senha-de-teste-123";
 
-    // Único por teste, para não colidir com dados já existentes no banco
     private final String email = "cadastro-" + UUID.randomUUID() + "@teste.com";
 
     @Autowired
